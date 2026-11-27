@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "0 3 * * *"     # hver natt kl. 03:00 UTC (04:00 vinter / 05:00 sommer norsk tid)
   workflow_dispatch:         # gir en "Run workflow"-knapp for manuell oppdatering
+  push:                      # publiser med en gang når scriptet eller workflowen endres
+    branches: [main]
+    paths: ["oppdater.py", ".github/workflows/oppdater.yml"]
 
 permissions:
   contents: read
