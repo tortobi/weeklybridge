@@ -92,7 +92,8 @@ class Turnering:
     navn: str
     url: str
     antall: str = ""
-    topp: list[Par] = field(default_factory=list)
+    topp: list[Par] = field(default_factory=list)       # scratch (eller eneste liste)
+    hcp_topp: list[Par] = field(default_factory=list)   # med handikap, bare i HCP-turneringer
     simultan: "Simultan | None" = None
     feil: str = ""
 
@@ -174,20 +175,28 @@ class TabellParser(HTMLParser):
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.tabeller: list[list[list[str]]] = []
-        self._stack: list[list[list[str]]] = []
+        # Hver celle er (tekst, data-switch). I HCP-turneringer ligger scratch-verdiene
+        # i attributtet data-switch, som knappen "Scratch | HCP" bytter inn på siden.
+        self.tabeller: list[list[list[tuple[str, str]]]] = []
+        self._stack: list[list[list[tuple[str, str]]]] = []
         self._celle: list[str] | None = None
+        self._switch = ""
         self.h1 = ""
         self._i_h1 = False
         self.tekst: list[str] = []
+        self.har_scratch_knapp = False
 
     def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "a" and "scratch-button" in (a.get("class") or ""):
+            self.har_scratch_knapp = True
         if tag == "table":
             self._stack.append([])
         elif tag == "tr" and self._stack:
             self._stack[-1].append([])
         elif tag in ("td", "th") and self._stack:
             self._celle = []
+            self._switch = (a.get("data-switch") or "").strip()
         elif tag == "h1":
             self._i_h1 = True
 
@@ -195,7 +204,7 @@ class TabellParser(HTMLParser):
         if tag in ("td", "th") and self._celle is not None and self._stack:
             if not self._stack[-1]:
                 self._stack[-1].append([])
-            self._stack[-1][-1].append(" ".join("".join(self._celle).split()))
+            self._stack[-1][-1].append((" ".join("".join(self._celle).split()), self._switch))
             self._celle = None
         elif tag == "table" and self._stack:
             self.tabeller.append(self._stack.pop())
@@ -210,7 +219,20 @@ class TabellParser(HTMLParser):
         self.tekst.append(data)
 
 
-def les_klubbresultat(klubbnr: str, nokkel: str) -> tuple[str, str, list[Par]]:
+def norsk_tall(verdi: str) -> str:
+    """'60.32' -> '60,32'"""
+    try:
+        return f"{float(verdi):.2f}".replace(".", ",")
+    except ValueError:
+        return verdi
+
+
+def lag_score(pst: str, poeng: str) -> str:
+    return f"{pst} %" if pst else (f"{poeng} poeng" if poeng else "")
+
+
+def les_klubbresultat(klubbnr: str, nokkel: str) -> tuple[str, str, list[Par], list[Par]]:
+    """Returnerer (tittel, antall, topp, hcp_topp). For HCP-turneringer er topp scratch-listen."""
     url = f"{BASE}/layout/set/fullscreen/result/view/{klubbnr}/{nokkel}?external=true&hide_back=true"
     side = hent(url)
     if not side:
@@ -225,30 +247,47 @@ def les_klubbresultat(klubbnr: str, nokkel: str) -> tuple[str, str, list[Par]]:
         antall = f"{m.group(1)} lag" if m else ""
 
     for tabell in p.tabeller:
-        if not tabell or "Plass" not in tabell[0]:
+        if not tabell or "Plass" not in [c[0] for c in tabell[0]]:
             continue
-        hode = tabell[0]
+        hode = [c[0] for c in tabell[0]]
         idx = {k: hode.index(k) for k in hode if k}
         i_navn = idx.get("Navn", idx.get("Lag", 2))
         i_klubb = idx.get("Klubb")
         i_pst = idx.get("%")
         i_poeng = idx.get("Poeng", idx.get("Sum"))
-        par: list[Par] = []
-        for rad in tabell[1:]:
-            if len(rad) < len(hode) or not rad[0]:
-                continue  # detaljrader / tomme rader
-            pst = rad[i_pst].strip() if i_pst is not None else ""
-            poeng = rad[i_poeng].strip() if i_poeng is not None else ""
-            score = f"{pst} %" if pst else (f"{poeng} poeng" if poeng else "")
-            par.append(Par(
-                plass=rad[0].strip(),
-                navn=rad[i_navn],
-                klubb=rad[i_klubb] if i_klubb is not None else "",
-                score=score,
-            ))
-            if len(par) >= ANTALL_TOPP:
-                break
-        return p.h1.strip(), antall, par
+        rader = [r for r in tabell[1:] if len(r) >= len(hode) and r[0][0]]  # hopp over detaljrader
+
+        def celle(rad, i, scratch=False):
+            if i is None:
+                return ""
+            tekst, switch = rad[i]
+            return norsk_tall(switch) if scratch else tekst.strip()
+
+        def par_fra(rad, scratch=False) -> Par:
+            return Par(
+                plass=(rad[0][1] if scratch else rad[0][0]).strip(),
+                navn=rad[i_navn][0],
+                klubb=rad[i_klubb][0] if i_klubb is not None else "",
+                score=lag_score(celle(rad, i_pst, scratch), celle(rad, i_poeng, scratch)),
+            )
+
+        er_hcp = p.har_scratch_knapp and all(r[0][1] for r in rader)
+        if not er_hcp:
+            return p.h1.strip(), antall, [par_fra(r) for r in rader[:ANTALL_TOPP]], []
+
+        def sortering(r):
+            try:
+                pst = -float(r[i_pst][1]) if i_pst is not None else 0.0
+            except ValueError:
+                pst = 0.0
+            try:
+                return (int(r[0][1]), pst)
+            except ValueError:
+                return (10**6, pst)
+
+        scratch = [par_fra(r, scratch=True) for r in sorted(rader, key=sortering)[:ANTALL_TOPP]]
+        hcp = [par_fra(r) for r in rader[:ANTALL_TOPP]]
+        return p.h1.strip(), antall, scratch, hcp
     raise RuntimeError("fant ingen resultattabell")
 
 
@@ -307,7 +346,7 @@ def koble_simultan(t: Turnering, sim: Simultan) -> bool:
     for r in sim.rader:
         etter.setdefault(etternavn_nokkel(r.navn), []).append(r)
     funnet = False
-    for p in t.topp:
+    for p in t.topp + t.hcp_topp:
         r = full.get(par_nokkel(p.navn))
         if r is None:
             kandidater = etter.get(etternavn_nokkel(p.navn), [])
@@ -359,9 +398,9 @@ def penere_navn(navn: str) -> str:
 e = html.escape
 
 
-def lag_par(p: Par, vinner: bool) -> str:
+def lag_par(p: Par, vinner: bool, vis_sim: bool = True) -> str:
     tall, enhet = del_score(p.score)
-    sim = f'<span class="simplass">{e(p.sim_plass)} i simultanen</span>' if p.sim_plass else ""
+    sim = f'<span class="simplass">{e(p.sim_plass)} i simultanen</span>' if p.sim_plass and vis_sim else ""
     klasse = "par vinner" if vinner else "par"
     return (
         f'<li class="{klasse}">'
@@ -377,6 +416,10 @@ def lag_klubb(t: Turnering) -> str:
     if t.topp:
         liste = "".join(lag_par(p, i == 0) for i, p in enumerate(t.topp))
         innhold = f'<ol class="pall">{liste}</ol>'
+        if t.hcp_topp:
+            hcp = "".join(lag_par(p, False, vis_sim=False) for p in t.hcp_topp)
+            innhold = (f'<h4 class="liste">Scratch</h4>{innhold}'
+                       f'<h4 class="liste">Med handikap</h4><ol class="pall hcp">{hcp}</ol>')
     else:
         grunn = f": {e(t.feil)}" if t.feil else ""
         innhold = f'<p class="feil">Resultatet kunne ikke leses{grunn}. Se resultatlisten på bridge.no.</p>'
@@ -544,6 +587,10 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
   .vinner .tall {{ color: var(--hjerte); font-weight: 700; font-size: 1.45rem; }}
   .vinner .enhet {{ color: var(--hjerte); }}
 
+  .liste {{ font: 600 .95rem/1.3 var(--sans); color: var(--dempet); margin: 14px 0 4px; }}
+  .liste:first-of-type {{ margin-top: 4px; }}
+  .hcp .par {{ padding: 5px 0; font-size: .95rem; }}
+
   .lenke {{ font-size: .95rem; }}
 
   /* Simultan */
@@ -605,9 +652,9 @@ def behandle_klubb(klubbnr: str, klubbnavn: str, idag: dt.date) -> Turnering | N
         t.feil = "resultatet ligger på en ekstern side"
         return t
     try:
-        h1, antall, topp = les_klubbresultat(klubbnr, nokkel)
+        h1, antall, topp, hcp_topp = les_klubbresultat(klubbnr, nokkel)
         t.navn = h1 or t.navn
-        t.antall, t.topp = antall, topp
+        t.antall, t.topp, t.hcp_topp = antall, topp, hcp_topp
     except Exception as ex:  # noqa: BLE001
         t.feil = str(ex)
     return t
