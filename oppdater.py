@@ -334,67 +334,123 @@ def dato_lang(d: dt.date) -> str:
 
 
 def oppdatert_tekst(t: dt.datetime) -> str:
-    return f"{t.day}. {MANEDER[t.month - 1]} {t.year} kl. {t:%H:%M}"
+    return f"{UKEDAGER[t.weekday()]} {t.day}. {MANEDER[t.month - 1]} kl. {t:%H.%M}"
+
+
+def prosent_verdi(score: str) -> float | None:
+    if not score.endswith("%"):
+        return None
+    try:
+        return float(score.rstrip(" %").replace(",", "."))
+    except ValueError:
+        return None
+
+
+def del_score(score: str) -> tuple[str, str]:
+    """'75,00 %' -> ('75,00', '%'), '49,00 poeng' -> ('49,00', 'poeng')."""
+    tall, _, enhet = score.partition(" ")
+    return tall, enhet
+
+
+def penere_navn(navn: str) -> str:
+    return navn.replace(" - ", " og ")
 
 
 e = html.escape
 
 
+def lag_par(p: Par, vinner: bool) -> str:
+    tall, enhet = del_score(p.score)
+    sim = f'<span class="simplass">{e(p.sim_plass)} i simultanen</span>' if p.sim_plass else ""
+    klasse = "par vinner" if vinner else "par"
+    return (
+        f'<li class="{klasse}">'
+        f'<span class="plass" aria-label="Plass {e(p.plass)}">{e(p.plass)}</span>'
+        f'<span class="navn">{e(penere_navn(p.navn))}{sim}</span>'
+        f'<span class="score"><span class="tall">{e(tall)}</span>'
+        f'<span class="enhet">{e(enhet)}</span></span>'
+        f"</li>"
+    )
+
+
+def lag_klubb(t: Turnering) -> str:
+    if t.topp:
+        liste = "".join(lag_par(p, i == 0) for i, p in enumerate(t.topp))
+        innhold = f'<ol class="pall">{liste}</ol>'
+    else:
+        grunn = f": {e(t.feil)}" if t.feil else ""
+        innhold = f'<p class="feil">Resultatet kunne ikke leses{grunn}. Se resultatlisten på bridge.no.</p>'
+    detaljer = [e(t.navn)]
+    if t.antall:
+        detaljer.append(e(t.antall))
+    if t.simultan:
+        detaljer.append("spilt som simultan")
+    return f"""
+        <article class="klubb">
+          <h3>{e(t.klubbnavn)}</h3>
+          <p class="turnering">{", ".join(detaljer)}</p>
+          {innhold}
+          <a class="lenke" href="{e(t.url)}" target="_blank" rel="noopener">Se hele resultatlisten</a>
+        </article>"""
+
+
+def lag_simultan(sim: Simultan, rader: list[SimRad]) -> str:
+    li = "".join(
+        f'<li class="par{" vinner" if r.plass == 1 else ""}">'
+        f'<span class="plass">{r.plass}</span>'
+        f'<span class="navn">{e(penere_navn(r.navn))}<span class="simplass">{e(r.klubb)}</span></span>'
+        f'<span class="score"><span class="tall">{e(r.prosent)}</span><span class="enhet">%</span></span>'
+        f"</li>"
+        for r in rader
+    )
+    return f"""
+    <section class="simultan" aria-labelledby="sim-{sim.dato.isoformat()}">
+      <h2 id="sim-{sim.dato.isoformat()}">Aust-Agder i simultanen {e(dato_lang(sim.dato))}</h2>
+      <p class="turnering">Beste par fra kretsen blant {sim.antall_par} par i hele landet. Plass er samlet plassering.</p>
+      <ol class="pall">{li}</ol>
+      <a class="lenke" href="{e(sim.url)}" target="_blank" rel="noopener">Se hele simultanlisten</a>
+    </section>"""
+
+
 def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list[SimRad]]],
              utelatt: list[str], naa: dt.datetime) -> str:
-    kort = []
+    # Ukens høyeste prosent (bare turneringer med prosent kan sammenlignes)
+    beste = None
     for t in turneringer:
-        rader = []
-        for i, p in enumerate(t.topp):
-            klasse = "vinner" if i == 0 else ""
-            sim = f'<span class="sim">Simultan: {e(p.sim_plass)}</span>' if p.sim_plass else ""
-            rader.append(
-                f'<li class="{klasse}"><span class="plass">{e(p.plass)}</span>'
-                f'<span class="navn">{e(p.navn)}{sim}</span>'
-                f'<span class="score">{e(p.score)}</span></li>'
-            )
-        innhold = f'<ol class="topp">{"".join(rader)}</ol>' if rader else \
-            f'<p class="feil">Resultatet kunne ikke leses{": " + e(t.feil) if t.feil else ""}.</p>'
-        simmerke = '<span class="merke">Simultan</span>' if t.simultan else ""
-        meta = " · ".join(x for x in [dato_lang(t.dato).capitalize(), t.antall] if x)
-        kort.append(f"""
-      <article class="kort">
-        <header>
-          <h2>{e(t.klubbnavn)}</h2>
-          <p class="turnering">{e(t.navn)} {simmerke}</p>
-          <p class="meta">{e(meta)}</p>
-        </header>
-        {innhold}
-        <a class="lenke" href="{e(t.url)}" target="_blank" rel="noopener">Hele resultatlisten →</a>
-      </article>""")
+        if t.topp:
+            v = prosent_verdi(t.topp[0].score)
+            if v is not None and (beste is None or v > beste[0]):
+                beste = (v, t)
+    ingress = ""
+    if beste:
+        t = beste[1]
+        ingress = (f'<p class="ukens-beste">Høyeste score denne uka: '
+                   f'<strong>{e(penere_navn(t.topp[0].navn))}</strong>, '
+                   f'<span class="rod">{e(t.topp[0].score)}</span> i {e(t.klubbnavn)} {e(dato_lang(t.dato))}.</p>')
 
-    sim_html = ""
-    for sim, rader in simultaner:
-        if not rader:
-            continue
-        li = "".join(
-            f'<li class="{"vinner" if r.plass == 1 else ""}"><span class="plass">{r.plass}</span>'
-            f'<span class="navn">{e(r.navn)}<span class="sim">{e(r.klubb)}</span></span>'
-            f'<span class="score">{e(r.prosent)} %</span></li>'
-            for r in rader
-        )
-        sim_html += f"""
-      <article class="kort simkort">
-        <header>
-          <h2>Aust-Agder i simultanen</h2>
-          <p class="turnering">{e(sim.tittel)} <span class="merke">Simultan</span></p>
-          <p class="meta">{e(dato_lang(sim.dato).capitalize())} · {sim.antall_par} par totalt</p>
-        </header>
-        <ol class="topp">{li}</ol>
-        <a class="lenke" href="{e(sim.url)}" target="_blank" rel="noopener">Hele simultanlisten →</a>
-      </article>"""
+    # Grupper per spilledag, nyeste først
+    dager: dict[dt.date, list[Turnering]] = {}
+    for t in turneringer:
+        dager.setdefault(t.dato, []).append(t)
+    seksjoner = []
+    for dato in sorted(dager, reverse=True):
+        klubber = "".join(lag_klubb(t) for t in dager[dato])
+        seksjoner.append(f"""
+    <section class="dag" aria-labelledby="dag-{dato.isoformat()}">
+      <h2 class="dagnavn" id="dag-{dato.isoformat()}">
+        <span class="ukedag">{UKEDAGER[dato.weekday()].capitalize()}</span>
+        <span class="dato">{dato.day}. {MANEDER[dato.month - 1]}</span>
+      </h2>
+      <div class="klubber">{klubber}
+      </div>
+    </section>""")
 
-    utelatt_html = ""
-    if utelatt:
-        utelatt_html = (f'<p class="utelatt">Ikke spilt siste {MAX_ALDER_DAGER} dager: '
-                        f'{e(", ".join(utelatt))}</p>')
-
-    tom = "" if kort else '<p class="tom">Ingen klubber har registrert resultater de siste to ukene.</p>'
+    sim_html = "".join(lag_simultan(s, r) for s, r in simultaner if r)
+    tom = "" if seksjoner else \
+        f'<p class="feil">Ingen klubber har lagt inn resultater de siste {MAX_ALDER_DAGER} dagene.</p>'
+    utelatt_html = (f'<p class="utelatt">Ikke spilt de siste {MAX_ALDER_DAGER} dagene: '
+                    f'{e(", ".join(utelatt))}.</p>') if utelatt else ""
+    uke = naa.isocalendar()[1]
 
     return f"""<!doctype html>
 <html lang="no">
@@ -402,74 +458,132 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ukens bridgeresultater – Aust-Agder</title>
-<meta name="description" content="De tre beste i siste turnering i hver bridgeklubb i Aust-Agder.">
+<meta name="description" content="De tre beste i siste turnering i hver bridgeklubb i Aust-Agder, oppdatert hver natt.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&family=Young+Serif&display=swap" rel="stylesheet">
 <style>
   :root {{
-    --bg: #f4f1ea; --kort: #ffffff; --tekst: #1d2a24; --dempet: #5f6b64;
-    --linje: #e3ddd0; --aksent: #0f5c3f; --gull: #b8860b; --gull-bg: #fbf3dc;
-    --sim: #7a3e9d;
+    --papir: #f6f8fb;      /* kjølig hvit, som sørlandshus */
+    --flate: #ffffff;
+    --blekk: #14213d;      /* dyp marineblå */
+    --dempet: #5a6782;
+    --sjo: #2f6690;        /* sjøblå: lenker og simultan */
+    --hjerte: #b3122e;     /* hjerterød: vinnere */
+    --hjerte-bg: #fbeef0;
+    --linje: #d8dee8;
+    --serif: "Young Serif", Georgia, serif;
+    --sans: "Atkinson Hyperlegible Next", "Segoe UI", system-ui, sans-serif;
   }}
   @media (prefers-color-scheme: dark) {{
     :root {{
-      --bg: #121815; --kort: #1b2420; --tekst: #e8ece9; --dempet: #9aa7a0;
-      --linje: #2c3833; --aksent: #5fc497; --gull: #e3b443; --gull-bg: #2c2717;
-      --sim: #c79be0;
+      --papir: #0e1726; --flate: #152137; --blekk: #e8edf5; --dempet: #9fabc2;
+      --sjo: #8cbbe0; --hjerte: #ff7a8c; --hjerte-bg: #2a1a26; --linje: #26344f;
     }}
   }}
   * {{ box-sizing: border-box; }}
+  html {{ -webkit-text-size-adjust: 100%; }}
   body {{
-    margin: 0; background: var(--bg); color: var(--tekst);
-    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    margin: 0; background: var(--papir); color: var(--blekk);
+    font: 17px/1.5 var(--sans); font-variant-numeric: tabular-nums;
   }}
-  .side {{ max-width: 1120px; margin: 0 auto; padding: 32px 16px 48px; }}
-  h1 {{ font-size: clamp(1.8rem, 4vw, 2.6rem); margin: 0; letter-spacing: -0.02em; }}
-  h1 .farge {{ color: #c0392b; }}
-  .ingress {{ color: var(--dempet); margin: 6px 0 28px; }}
-  .rutenett {{ display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }}
-  .kort {{
-    background: var(--kort); border: 1px solid var(--linje); border-radius: 12px;
-    padding: 18px 18px 14px; display: flex; flex-direction: column;
+  a {{ color: var(--sjo); text-underline-offset: 3px; }}
+  a:focus-visible {{ outline: 3px solid var(--sjo); outline-offset: 2px; border-radius: 2px; }}
+
+  .side {{ max-width: 1180px; margin: 0 auto; padding: 0 20px 64px; }}
+
+  /* Toppen */
+  .topp {{ padding: 56px 0 40px; border-bottom: 2px solid var(--blekk); margin-bottom: 8px; }}
+  .farger {{ font-size: 1.4rem; letter-spacing: .3em; margin: 0 0 14px; }}
+  .farger .r {{ color: var(--hjerte); }}
+  h1 {{
+    font: 400 clamp(2.5rem, 7vw, 4.6rem)/1.02 var(--serif); margin: 0;
+    letter-spacing: -0.015em; max-width: 14ch;
   }}
-  .simkort {{ border-color: var(--sim); }}
-  .kort h2 {{ margin: 0; font-size: 1.2rem; color: var(--aksent); }}
-  .simkort h2 {{ color: var(--sim); }}
-  .turnering {{ margin: 2px 0 0; font-weight: 600; }}
-  .meta {{ margin: 2px 0 12px; color: var(--dempet); font-size: .9rem; }}
-  .merke {{
-    display: inline-block; font-size: .72rem; font-weight: 700; text-transform: uppercase;
-    letter-spacing: .04em; color: var(--sim); border: 1px solid var(--sim);
-    border-radius: 999px; padding: 0 7px; vertical-align: 2px; margin-left: 4px;
+  .oppdatert {{ margin: 16px 0 0; color: var(--dempet); font-size: 1.05rem; }}
+  .ukens-beste {{ margin: 18px 0 0; font-size: 1.15rem; max-width: 60ch; }}
+  .rod {{ color: var(--hjerte); font-weight: 700; white-space: nowrap; }}
+
+  /* Én spilledag */
+  .dag {{
+    display: grid; grid-template-columns: 170px 1fr; gap: 0 32px;
+    padding: 32px 0; border-bottom: 1px solid var(--linje);
   }}
-  .topp {{ list-style: none; margin: 0 0 12px; padding: 0; }}
-  .topp li {{
-    display: grid; grid-template-columns: 2rem 1fr auto; gap: 8px; align-items: baseline;
-    padding: 8px 6px; border-top: 1px solid var(--linje);
+  .dagnavn {{ margin: 0; font-weight: 400; }}
+  .dagnavn span {{ display: block; }}
+  .ukedag {{ font: 400 1.6rem/1.1 var(--serif); }}
+  .dato {{ color: var(--dempet); font-size: 1rem; margin-top: 4px; }}
+  @media (min-width: 760px) {{
+    .dagnavn {{ position: sticky; top: 20px; align-self: start; }}
   }}
-  .topp li:first-child {{ border-top: 0; }}
-  .topp li.vinner {{ background: var(--gull-bg); border-radius: 8px; font-weight: 700; }}
-  .topp li.vinner .plass {{ color: var(--gull); }}
-  .plass {{ font-weight: 700; text-align: right; color: var(--dempet); }}
+  .klubber {{ display: grid; gap: 36px 40px; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }}
+
+  /* Én klubb */
+  .klubb h3 {{ font: 700 1.25rem/1.25 var(--sans); margin: 0; }}
+  .turnering {{ margin: 2px 0 12px; color: var(--dempet); }}
+  .pall {{ list-style: none; margin: 0 0 10px; padding: 0; }}
+  .par {{
+    display: grid; grid-template-columns: 2.2rem 1fr auto; gap: 4px 12px;
+    align-items: baseline; padding: 7px 0;
+  }}
+  .par + .par {{ border-top: 1px solid var(--linje); }}
+  .plass {{ color: var(--dempet); font-weight: 700; }}
   .navn {{ min-width: 0; }}
-  .sim {{ display: block; font-size: .82rem; font-weight: 500; color: var(--sim); }}
-  .score {{ font-variant-numeric: tabular-nums; white-space: nowrap; }}
-  .lenke {{ margin-top: auto; font-size: .88rem; color: var(--aksent); text-decoration: none; }}
-  .lenke:hover {{ text-decoration: underline; }}
-  .feil, .tom {{ color: var(--dempet); font-style: italic; }}
-  .utelatt {{ color: var(--dempet); font-size: .9rem; margin-top: 28px; }}
-  footer {{ color: var(--dempet); font-size: .85rem; margin-top: 12px; }}
-  footer a {{ color: inherit; }}
+  .score {{ white-space: nowrap; text-align: right; }}
+  .enhet {{ color: var(--dempet); font-size: .85em; margin-left: .3em; }}
+  .simplass {{ display: block; color: var(--sjo); font-size: .9rem; }}
+
+  .par.vinner {{
+    background: var(--hjerte-bg); border-radius: 6px;
+    padding: 12px 14px 12px 0; margin-bottom: 2px;
+  }}
+  .par.vinner + .par {{ border-top: 0; }}
+  .vinner .plass {{ color: var(--hjerte); text-align: center; }}
+  .vinner .navn {{ font: 400 1.35rem/1.25 var(--serif); }}
+  .vinner .simplass {{ font-family: var(--sans); }}
+  .vinner .tall {{ color: var(--hjerte); font-weight: 700; font-size: 1.45rem; }}
+  .vinner .enhet {{ color: var(--hjerte); }}
+
+  .lenke {{ font-size: .95rem; }}
+
+  /* Simultan */
+  .simultan {{
+    margin-top: 40px; padding: 28px; background: var(--flate);
+    border-left: 4px solid var(--sjo); border-radius: 0 8px 8px 0;
+  }}
+  .simultan h2 {{ font: 400 1.6rem/1.2 var(--serif); margin: 0; }}
+  .simultan .vinner {{ background: transparent; }}
+
+  .feil {{ color: var(--dempet); font-style: italic; }}
+  .utelatt {{ color: var(--dempet); margin-top: 32px; }}
+  footer {{ color: var(--dempet); font-size: .95rem; margin-top: 12px; }}
+
+  @media (max-width: 759px) {{
+    body {{ font-size: 16px; }}
+    .side {{ padding: 0 16px 48px; }}
+    .topp {{ padding: 36px 0 28px; }}
+    .dag {{ grid-template-columns: 1fr; padding: 24px 0; }}
+    .klubber {{ grid-template-columns: 1fr; gap: 32px; }}
+    .dagnavn {{ margin-bottom: 16px; display: flex; align-items: baseline; gap: 10px; }}
+    .dato {{ margin-top: 0; }}
+    .vinner .navn {{ font-size: 1.2rem; }}
+    .simultan {{ padding: 20px 16px; }}
+  }}
 </style>
 </head>
 <body>
 <main class="side">
-  <h1>Ukens bridgeresultater <span class="farge">♥♦</span></h1>
-  <p class="ingress">NBF Aust-Agder · oppdatert {e(oppdatert_tekst(naa))}</p>
-  {tom}
-  <section class="rutenett">{"".join(kort)}{sim_html}
-  </section>
+  <header class="topp">
+    <p class="farger" aria-hidden="true">♠<span class="r">♥</span><span class="r">♦</span>♣</p>
+    <h1>Ukens bridgeresultater</h1>
+    <p class="oppdatert">Aust-Agder, uke {uke}. Oppdatert {e(oppdatert_tekst(naa))}.</p>
+    {ingress}
+  </header>
+  {tom}{"".join(seksjoner)}
+  {sim_html}
   {utelatt_html}
-  <footer>Kilde: <a href="https://www.bridge.no" target="_blank" rel="noopener">bridge.no</a> og
-  <a href="{KRETS_URL}" target="_blank" rel="noopener">nbfaustagder.org</a>.</footer>
+  <footer>Resultatene hentes fra <a href="https://www.bridge.no" target="_blank" rel="noopener">bridge.no</a>.
+  Klubblisten kommer fra <a href="{KRETS_URL}" target="_blank" rel="noopener">NBF Aust-Agder</a>.</footer>
 </main>
 </body>
 </html>
@@ -509,9 +623,19 @@ def main() -> int:
     with ThreadPoolExecutor(max_workers=4) as pool:
         resultater = list(pool.map(lambda k: (k, safe(behandle_klubb, k[0], k[1], idag)), klubber))
 
+    # Sperre: svarer ikke bridge.no for de fleste klubbene, er det et driftsavbrudd.
+    # Da avbrytes kjøringen, og forrige publiserte side blir stående.
+    feilet = [navn for (_, navn), t in resultater if t is FEILET]
+    if len(feilet) > len(klubber) // 2:
+        print(f"\nAVBRUTT: bridge.no svarte ikke for {len(feilet)} av {len(klubber)} klubber. "
+              "Siden er ikke oppdatert.")
+        return 1
+
     aktive: list[Turnering] = []
     utelatt: list[str] = []
     for (nr, navn), t in resultater:
+        if t is FEILET:
+            t = None
         if t is None or (idag - t.dato).days > MAX_ALDER_DAGER:
             sist = f" (sist {t.dato:%d.%m.%Y})" if t else ""
             print(f"  – {navn}: ingen turnering siste {MAX_ALDER_DAGER} dager{sist}")
@@ -541,11 +665,14 @@ def main() -> int:
         sim_bokser.append((sim, krets_i_simultan(sim, klubbnavn)))
 
     norsk = str.maketrans({"æ": "{", "ø": "|", "å": "}", "Æ": "{", "Ø": "|", "Å": "}"})
-    aktive.sort(key=lambda t: t.klubbnavn.lower().translate(norsk))
+    aktive.sort(key=lambda t: (-t.dato.toordinal(), t.klubbnavn.lower().translate(norsk)))
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(lag_html(aktive, sim_bokser, utelatt, naa), encoding="utf-8")
     print(f"\nSkrev {OUTPUT}")
     return 0
+
+
+FEILET = object()  # markør for klubber der hentingen feilet
 
 
 def safe(fn, *args):
@@ -553,7 +680,7 @@ def safe(fn, *args):
         return fn(*args)
     except Exception as ex:  # noqa: BLE001
         print(f"  ! Feil for {args[1] if len(args) > 1 else args}: {ex}")
-        return None
+        return FEILET
 
 
 if __name__ == "__main__":
