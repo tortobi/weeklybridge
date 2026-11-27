@@ -1,0 +1,43 @@
+name: Oppdater bridgeresultater
+
+on:
+  schedule:
+    - cron: "0 3 * * *"     # hver natt kl. 03:00 UTC (04:00 vinter / 05:00 sommer norsk tid)
+  workflow_dispatch:         # gir en "Run workflow"-knapp for manuell oppdatering
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  bygg-og-publiser:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      TZ: Europe/Oslo        # så "oppdatert"-tidspunktet blir norsk tid
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Hent resultater og lag siden
+        run: python oppdater.py
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Publiser til GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
