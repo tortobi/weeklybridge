@@ -39,6 +39,11 @@ MISSKLIKK_LISTE = "https://missklikk.no/Resultater"
 MISSKLIKK_DAGER = 7              # bare turneringer fra siste uke
 SVAK_MP = 150                   # lokale spillere under dette vises også på 2.–3. plass
 KRETS_ID = "10"                  # NBF Aust-Agder på bridge.no (mesterpoengoversikt)
+
+# Ukens handikapforbedring. Handikap oppdateres ca. 40 timer etter turneringen,
+# så uka som telles slutter HCP_FORSINKELSE dager før kjøringen.
+HCP_FORSINKELSE = 2
+HCP_DAGER = 7
 USER_AGENT = "Mozilla/5.0 (compatible; ukens-bridgeresultater/1.0)"
 
 # Brukes hvis klubblisten ikke kan leses fra kretssiden
@@ -387,6 +392,21 @@ class Medlem:
     navn: str
     klubb: str        # hovedklubb
     mp: float
+    profil: str = ""  # spillerprofil på bridge.no
+
+
+@dataclass
+class HcpForbedring:
+    medlem: Medlem
+    fra: float
+    til: float
+    turneringer: int
+    start: dt.date
+    slutt: dt.date
+
+    @property
+    def forbedring(self) -> float:
+        return round(self.fra - self.til, 1)
 
 
 @dataclass
@@ -427,12 +447,61 @@ def hent_kretsmedlemmer() -> dict[str, Medlem]:
                 poeng = float(re.sub(r"[^\d,]", "", mp.group(1)).replace(",", "."))
             except ValueError:
                 continue
+            profil = re.search(r'<a href="([^"]+)" class="nyroModal" rel="\d+">\d+</a>', rad)
             medlemmer[mnr.group(1)] = Medlem(f"{fornavn} {etter}".strip(),
-                                             html.unescape(klubb.group(1)) if klubb else "", poeng)
+                                             html.unescape(klubb.group(1)) if klubb else "", poeng,
+                                             html.unescape(profil.group(1)) if profil else "")
             nye += 1
         if not nye:
             break
     return medlemmer
+
+
+def hcp_endring(m: Medlem, start: dt.date, slutt: dt.date) -> HcpForbedring | None:
+    """Handikap før første og etter siste turnering i perioden, fra spillerprofilen."""
+    if not m.profil:
+        return None
+    side = hent(m.profil.rstrip("/") + "/(show)/hcp")
+    if not side:
+        return None
+    p = TabellParser()
+    p.feed(side)
+    for tabell in p.tabeller:
+        hode = [c[0] for c in tabell[0]] if tabell else []
+        if not {"Dato", "Nytt", "Gammel"} <= set(hode):
+            continue
+        i_dato, i_ny, i_gml = hode.index("Dato"), hode.index("Nytt"), hode.index("Gammel")
+        rader = []   # nyeste først, slik tabellen er sortert
+        for r in tabell[1:]:
+            try:
+                d = dt.date.fromisoformat(r[i_dato][0])
+                if start <= d <= slutt:
+                    rader.append((float(r[i_ny][0]), float(r[i_gml][0])))
+            except (ValueError, IndexError):
+                continue
+        if not rader:
+            return None
+        return HcpForbedring(m, fra=rader[-1][1], til=rader[0][0], turneringer=len(rader),
+                             start=start, slutt=slutt)
+    return None
+
+
+def ukens_hcp_forbedring(medlemmer: dict[str, Medlem], idag: dt.date) -> HcpForbedring | None:
+    slutt = idag - dt.timedelta(days=HCP_FORSINKELSE)
+    start = slutt - dt.timedelta(days=HCP_DAGER - 1)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        alle = list(pool.map(lambda m: safe_stille(hcp_endring, m, start, slutt), medlemmer.values()))
+    kandidater = [x for x in alle if x and x.forbedring > 0]
+    if not kandidater:
+        return None
+    return max(kandidater, key=lambda x: (x.forbedring, -x.til))
+
+
+def safe_stille(fn, *args):
+    try:
+        return fn(*args)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def missklikk_turneringer(idag: dt.date) -> list[tuple[str, dt.date, str]]:
@@ -632,7 +701,8 @@ def lag_missklikk(plasser: list[MkPlass] | None) -> str:
 
 
 def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list[SimRad]]],
-             utelatt: list[str], naa: dt.datetime, missklikk: list[MkPlass] | None = None) -> str:
+             utelatt: list[str], naa: dt.datetime, missklikk: list[MkPlass] | None = None,
+             hcp: HcpForbedring | None = None) -> str:
     # Ukens høyeste prosent (bare turneringer med prosent kan sammenlignes)
     beste = None
     for t in turneringer:
@@ -646,6 +716,16 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
         ingress = (f'<p class="ukens-beste">Høyeste score denne uka: '
                    f'<strong>{e(penere_navn(t.topp[0].navn))}</strong>, '
                    f'<span class="rod">{e(t.topp[0].score)}</span> i {e(t.klubbnavn)} {e(dato_lang(t.dato))}.</p>')
+    if hcp:
+        def tall(v: float) -> str:
+            return f"{v:.1f}".replace(".", ",")
+        periode = (f"{hcp.start.day}.–{hcp.slutt.day}. {MANEDER[hcp.slutt.month - 1]}"
+                   if hcp.start.month == hcp.slutt.month else
+                   f"{hcp.start.day}. {MANEDER[hcp.start.month - 1]}–{hcp.slutt.day}. {MANEDER[hcp.slutt.month - 1]}")
+        klubb = f", {e(hcp.medlem.klubb)}" if hcp.medlem.klubb else ""
+        ingress += (f'<p class="ukens-beste">Største handikapforbedring {periode}: '
+                    f'<strong>{e(hcp.medlem.navn)}</strong>{klubb}, '
+                    f'fra {tall(hcp.fra)} til <span class="rod">{tall(hcp.til)}</span>.</p>')
 
     # Grupper per spilledag, nyeste først
     dager: dict[dt.date, list[Turnering]] = {}
@@ -911,10 +991,25 @@ def main() -> int:
         sim = simultaner[dato]
         sim_bokser.append((sim, krets_i_simultan(sim, klubbnavn)))
 
+    print("Henter kretsens medlemsliste …")
+    try:
+        medlemmer = hent_kretsmedlemmer()
+        print(f"  {len(medlemmer)} medlemmer")
+    except Exception as ex:  # noqa: BLE001
+        print(f"  ! Klarte ikke hente medlemslisten: {ex}")
+        medlemmer = {}
+
+    print("Henter handikaphistorikk …")
+    hcp = ukens_hcp_forbedring(medlemmer, idag) if medlemmer else None
+    if hcp:
+        print(f"  ✓ {hcp.medlem.navn}: {hcp.fra} → {hcp.til} ({hcp.turneringer} turneringer)")
+
     print("Henter Missklikk …")
     missklikk: list[MkPlass] | None
     try:
-        missklikk = missklikk_plasser(idag, hent_kretsmedlemmer(), klubbnavn)
+        if not medlemmer:
+            raise RuntimeError("mangler medlemsliste")
+        missklikk = missklikk_plasser(idag, medlemmer, klubbnavn)
         for x in missklikk:
             plasser = ", ".join(f"{p.plass}. {l.lower()}" for l, p in x.plasser)
             print(f"  ✓ {x.dato:%d.%m} {x.turnering}: {x.navn} ({plasser})")
@@ -925,7 +1020,7 @@ def main() -> int:
     norsk = str.maketrans({"æ": "{", "ø": "|", "å": "}", "Æ": "{", "Ø": "|", "Å": "}"})
     aktive.sort(key=lambda t: (-t.dato.toordinal(), t.klubbnavn.lower().translate(norsk)))
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(lag_html(aktive, sim_bokser, utelatt, naa, missklikk), encoding="utf-8")
+    OUTPUT.write_text(lag_html(aktive, sim_bokser, utelatt, naa, missklikk, hcp), encoding="utf-8")
     print(f"\nSkrev {OUTPUT}")
     return 0
 
