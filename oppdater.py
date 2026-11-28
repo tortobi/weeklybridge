@@ -32,6 +32,13 @@ MAX_ALDER_DAGER = 14             # klubber uten turnering siste 14 dager utelate
 ANTALL_TOPP = 3
 ANTALL_KRETS_I_SIMULTAN = 5      # antall Aust-Agder-par i simultanboksen
 OUTPUT = Path(__file__).resolve().parent / "site" / "index.html"
+
+# Missklikk: nettklubb med turneringer nesten hver dag
+MISSKLIKK_KLUBB = "0208"
+MISSKLIKK_LISTE = "https://missklikk.no/Resultater"
+MISSKLIKK_DAGER = 7              # bare turneringer fra siste uke
+SVAK_MP = 200                    # lokale spillere under dette vises også på 2.–3. plass
+KRETS_ID = "10"                  # NBF Aust-Agder på bridge.no (mesterpoengoversikt)
 USER_AGENT = "Mozilla/5.0 (compatible; ukens-bridgeresultater/1.0)"
 
 # Brukes hvis klubblisten ikke kan leses fra kretssiden
@@ -233,10 +240,17 @@ def lag_score(pst: str, poeng: str) -> str:
 
 def les_klubbresultat(klubbnr: str, nokkel: str) -> tuple[str, str, list[Par], list[Par]]:
     """Returnerer (tittel, antall, topp, hcp_topp). For HCP-turneringer er topp scratch-listen."""
-    url = f"{BASE}/layout/set/fullscreen/result/view/{klubbnr}/{nokkel}?external=true&hide_back=true"
-    side = hent(url)
+    side = hent(resultat_url(klubbnr, nokkel))
     if not side:
         raise RuntimeError("fant ikke resultatsiden")
+    return tolk_resultat(side)
+
+
+def resultat_url(klubbnr: str, nokkel: str) -> str:
+    return f"{BASE}/layout/set/fullscreen/result/view/{klubbnr}/{nokkel}?external=true&hide_back=true"
+
+
+def tolk_resultat(side: str) -> tuple[str, str, list[Par], list[Par]]:
     p = TabellParser()
     p.feed(side)
     fulltekst = " ".join(p.tekst)
@@ -367,6 +381,138 @@ def krets_i_simultan(sim: Simultan, klubbnavn: list[str]) -> list[SimRad]:
     return ut[:ANTALL_KRETS_I_SIMULTAN]
 
 
+# ---------------------------------------------------------------- Missklikk
+@dataclass
+class Medlem:
+    navn: str
+    klubb: str        # hovedklubb
+    mp: float
+
+
+@dataclass
+class Lokal:
+    navn: str
+    klubb: str
+    mp: float | None
+
+
+@dataclass
+class MkPlass:
+    dato: dt.date
+    turnering: str
+    url: str
+    antall: str
+    navn: str                                   # paret
+    plasser: list[tuple[str, Par]]              # ("Scratch"/"Med handikap", plassering)
+    lokale: list[Lokal]
+
+
+def hent_kretsmedlemmer() -> dict[str, Medlem]:
+    """Medlemsnummer -> medlem (med mesterpoeng) for alle i kretsen, fra bridge.no."""
+    medlemmer: dict[str, Medlem] = {}
+    for offset in range(0, 4000, 40):
+        url = (f"{BASE}/bridgemodule/medlemmer_json?kretsid={KRETS_ID}"
+               f"&node_url_alias=Organisasjon%2FKretser-klubber&offset={offset}&sortMethod=name")
+        tekst = json.loads(hent(url) or "{}").get("html", "")
+        nye = 0
+        for rad in tekst.split("<tr")[1:]:
+            mnr = re.search(r'rel="(\d+)">\d+</a>', rad)
+            mp = re.search(r'/\(show\)/mp"[^>]*>([^<]+)</a>', rad)
+            if not (mnr and mp) or mnr.group(1) in medlemmer:
+                continue
+            navn = re.search(r'</td>\s*<td align="left">([^<]+)</td>', rad)
+            klubb = re.search(r'club\.gif"[^>]*title="([^"]+)"', rad)
+            etter, _, fornavn = html.unescape(navn.group(1)).partition(", ") if navn else ("", "", "")
+            try:
+                poeng = float(re.sub(r"[^\d,]", "", mp.group(1)).replace(",", "."))
+            except ValueError:
+                continue
+            medlemmer[mnr.group(1)] = Medlem(f"{fornavn} {etter}".strip(),
+                                             html.unescape(klubb.group(1)) if klubb else "", poeng)
+            nye += 1
+        if not nye:
+            break
+    return medlemmer
+
+
+def missklikk_turneringer(idag: dt.date) -> list[tuple[str, dt.date, str]]:
+    """(nøkkel, dato, lenke) for Missklikk-turneringene siste uke."""
+    side = hent(MISSKLIKK_LISTE) or ""
+    funnet = re.findall(
+        rf'<a href="(/result/view/{MISSKLIKK_KLUBB}/([^"?]+)\?node=\d+)"\s*>[^<]*</a>\s*</td>\s*'
+        r'<td>\s*<a[^>]*>(\d{4}-\d\d-\d\d)</a>', side)
+    ut, sett = [], set()
+    for sti, nokkel, d in funnet:
+        dato = dt.date.fromisoformat(d)
+        if 0 <= (idag - dato).days <= MISSKLIKK_DAGER and nokkel not in sett:
+            sett.add(nokkel)
+            ut.append((nokkel, dato, "https://missklikk.no" + sti))
+    return ut
+
+
+def ruter_mnr(tekst: str, navn: str) -> list[str]:
+    """Medlemsnumrene til paret, fra Ruter-filen (to tall etter navnet)."""
+    for linje in tekst.splitlines():
+        i = linje.find(navn)
+        if i >= 0:
+            m = re.search(r"(?<![\d,])(\d+)\s+(\d+)(?=\s{2,}|\s*$)", linje[i + len(navn):])
+            return [m.group(1), m.group(2)] if m else []
+    return []
+
+
+def missklikk_plasser(idag: dt.date, medlemmer: dict[str, Medlem],
+                      klubbnavn: list[str]) -> list[MkPlass]:
+    """Lokale par blant topp 3: vinnere alltid, 2.–3. plass når de lokale har under SVAK_MP."""
+    krets_klubber = {k.lower() for k in klubbnavn}
+    samlet: dict[tuple, MkPlass] = {}   # én oppføring per par og turnering (scratch og HCP samlet)
+    for nokkel, dato, lenke in missklikk_turneringer(idag):
+        side = hent(resultat_url(MISSKLIKK_KLUBB, nokkel))
+        if not side:
+            continue
+        tittel, antall, topp, hcp_topp = tolk_resultat(side)
+        rm = re.search(rf"(/var/ruter/html/{MISSKLIKK_KLUBB}/[^\s>\"']+\.htm)", side)
+        ruter = html.unescape(re.sub(r"<[^>]+>", "", hent(BASE + rm.group(1), encoding="cp1252") or "")) if rm else ""
+        if hcp_topp:
+            lister = [("Scratch", topp), ("Med handikap", hcp_topp)]
+        else:
+            lister = [("Med handikap" if "hcp" in nokkel.lower() else "Scratch", topp)]
+        grunnavn = re.sub(r"\s*hcp\s*$", "", tittel, flags=re.I).strip()
+        for liste, pars in lister:
+            for p in pars:
+                try:
+                    plass = int(p.plass)
+                except ValueError:
+                    continue
+                spillere = [s.strip() for s in p.navn.split(" - ")]
+                mnr = ruter_mnr(ruter, p.navn)
+                klubber = [s.strip() for s in p.klubb.split(" - ")]
+                lokale = []
+                for i, navn in enumerate(spillere):
+                    m = medlemmer.get(mnr[i]) if i < len(mnr) else None
+                    egne = klubber[i].split("|") if i < len(klubber) else []
+                    lokal_klubb = next((k.strip() for k in egne if k.strip().lower() in krets_klubber), "")
+                    if m or lokal_klubb:
+                        lokale.append(Lokal(navn, lokal_klubb or (m.klubb if m else ""), m.mp if m else None))
+                if not lokale:
+                    continue
+                svake = all(l.mp is not None and l.mp < SVAK_MP for l in lokale)
+                if plass != 1 and not svake:
+                    continue
+                k = (dato, grunnavn.lower(), par_nokkel(p.navn))
+                if k not in samlet:
+                    samlet[k] = MkPlass(dato, grunnavn, lenke, antall, p.navn, [], lokale)
+                post = samlet[k]
+                if liste not in [l for l, _ in post.plasser]:
+                    post.plasser.append((liste, p))
+                    if liste == "Scratch":
+                        post.url = lenke   # scratch-siden er mest naturlig å lenke til
+    ut = list(samlet.values())
+    for x in ut:
+        x.plasser.sort(key=lambda lp: lp[0] != "Scratch")
+    ut.sort(key=lambda x: (-x.dato.toordinal(), min(int(p.plass) for _, p in x.plasser), x.turnering))
+    return ut
+
+
 # ---------------------------------------------------------------- formattering
 def dato_lang(d: dt.date) -> str:
     return f"{UKEDAGER[d.weekday()]} {d.day}. {MANEDER[d.month - 1]}"
@@ -455,8 +601,48 @@ def lag_simultan(sim: Simultan, rader: list[SimRad]) -> str:
     </section>"""
 
 
+def mp_tekst(mp: float) -> str:
+    return f"{mp:.0f} MP" if mp >= 10 else f"{mp:.1f} MP".replace(".", ",")
+
+
+def lag_missklikk(plasser: list[MkPlass] | None) -> str:
+    if plasser is None:          # hentingen feilet: vis ingenting
+        return ""
+    if plasser:
+        poster = []
+        for x in plasser:
+            vinner = any(p.plass == "1" for _, p in x.plasser)
+            plass_linjer = "".join(
+                f'<li><span class="mk-nr">{e(p.plass)}. plass</span> '
+                f'{"scratch" if liste == "Scratch" else "med handikap"}, '
+                f'<span class="mk-score">{e(p.score)}</span></li>'
+                for liste, p in x.plasser)
+            lokale = "; ".join(
+                e(l.navn) + (f", {e(l.klubb)}" if l.klubb else "") + (f", {mp_tekst(l.mp)}" if l.mp is not None else "")
+                for l in x.lokale)
+            detaljer = e(x.turnering) + (f", {e(x.antall)}" if x.antall else "")
+            poster.append(f"""
+        <li class="mk{" vinner" if vinner else ""}">
+          <p class="mk-tid">{e(dato_lang(x.dato).capitalize())}: <a href="{e(x.url)}" target="_blank" rel="noopener">{detaljer}</a></p>
+          <p class="mk-navn">{e(penere_navn(x.navn))}</p>
+          <ul class="mk-plasser">{plass_linjer}</ul>
+          <p class="mk-lokal">{lokale}</p>
+        </li>""")
+        innhold = f'<ul class="mk-liste">{"".join(poster)}\n      </ul>'
+    else:
+        innhold = '<p class="feil">Ingen fra kretsen på pallen i Missklikk denne uka.</p>'
+    return f"""
+    <section class="missklikk" aria-labelledby="missklikk">
+      <h2 id="missklikk">Aust-Agder i Missklikk</h2>
+      <p class="turnering">Nettklubben BK Missklikk de siste {MISSKLIKK_DAGER} dagene. Viser vinnere fra kretsen,
+      og 2. og 3. plass når spillerne fra kretsen har under {SVAK_MP} mesterpoeng.</p>
+      {innhold}
+      <a class="lenke" href="{MISSKLIKK_LISTE}" target="_blank" rel="noopener">Se alle resultater i Missklikk</a>
+    </section>"""
+
+
 def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list[SimRad]]],
-             utelatt: list[str], naa: dt.datetime) -> str:
+             utelatt: list[str], naa: dt.datetime, missklikk: list[MkPlass] | None = None) -> str:
     # Ukens høyeste prosent (bare turneringer med prosent kan sammenlignes)
     beste = None
     for t in turneringer:
@@ -601,6 +787,28 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
   .simultan h2 {{ font: 400 1.6rem/1.2 var(--serif); margin: 0; }}
   .simultan .vinner {{ background: transparent; }}
 
+  /* Missklikk */
+  .missklikk {{
+    margin-top: 40px; padding: 28px; background: var(--flate);
+    border-left: 4px solid var(--hjerte); border-radius: 0 8px 8px 0;
+  }}
+  .missklikk h2 {{ font: 400 1.6rem/1.2 var(--serif); margin: 0; }}
+  .missklikk > .turnering {{ max-width: 70ch; }}
+  .mk-liste {{
+    list-style: none; margin: 8px 0 14px; padding: 0;
+    display: grid; gap: 0 40px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  }}
+  .mk {{ padding: 14px 0; border-top: 1px solid var(--linje); }}
+  .mk p {{ margin: 0; }}
+  .mk-tid {{ color: var(--dempet); font-size: .95rem; }}
+  .mk-navn {{ font-weight: 700; margin-top: 2px !important; }}
+  .mk.vinner .mk-navn {{ font: 400 1.35rem/1.25 var(--serif); color: var(--hjerte); }}
+  .mk-plasser {{ list-style: none; margin: 2px 0; padding: 0; }}
+  .mk-nr {{ font-weight: 700; }}
+  .mk.vinner .mk-nr {{ color: var(--hjerte); }}
+  .mk-score {{ white-space: nowrap; }}
+  .mk-lokal {{ color: var(--sjo); font-size: .9rem; }}
+
   .feil {{ color: var(--dempet); font-style: italic; }}
   .utelatt {{ color: var(--dempet); margin-top: 32px; }}
   footer {{ color: var(--dempet); font-size: .95rem; margin-top: 12px; }}
@@ -614,7 +822,8 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
     .dagnavn {{ margin-bottom: 16px; display: flex; align-items: baseline; gap: 10px; }}
     .dato {{ margin-top: 0; }}
     .vinner .navn {{ font-size: 1.2rem; }}
-    .simultan {{ padding: 20px 16px; }}
+    .simultan, .missklikk {{ padding: 20px 16px; }}
+    .mk-liste {{ grid-template-columns: 1fr; }}
   }}
 </style>
 </head>
@@ -627,6 +836,7 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
     {ingress}
   </header>
   {tom}{"".join(seksjoner)}
+  {lag_missklikk(missklikk)}
   {sim_html}
   {utelatt_html}
   <footer>Resultatene hentes fra <a href="https://www.bridge.no" target="_blank" rel="noopener">bridge.no</a>.
@@ -711,10 +921,21 @@ def main() -> int:
         sim = simultaner[dato]
         sim_bokser.append((sim, krets_i_simultan(sim, klubbnavn)))
 
+    print("Henter Missklikk …")
+    missklikk: list[MkPlass] | None
+    try:
+        missklikk = missklikk_plasser(idag, hent_kretsmedlemmer(), klubbnavn)
+        for x in missklikk:
+            plasser = ", ".join(f"{p.plass}. {l.lower()}" for l, p in x.plasser)
+            print(f"  ✓ {x.dato:%d.%m} {x.turnering}: {x.navn} ({plasser})")
+    except Exception as ex:  # noqa: BLE001
+        print(f"  ! Klarte ikke hente Missklikk: {ex}")
+        missklikk = None
+
     norsk = str.maketrans({"æ": "{", "ø": "|", "å": "}", "Æ": "{", "Ø": "|", "Å": "}"})
     aktive.sort(key=lambda t: (-t.dato.toordinal(), t.klubbnavn.lower().translate(norsk)))
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(lag_html(aktive, sim_bokser, utelatt, naa), encoding="utf-8")
+    OUTPUT.write_text(lag_html(aktive, sim_bokser, utelatt, naa, missklikk), encoding="utf-8")
     print(f"\nSkrev {OUTPUT}")
     return 0
 

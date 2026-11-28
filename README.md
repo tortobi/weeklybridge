@@ -36,9 +36,12 @@ Dobbeltklikk `oppdater.bat`, eller kjør `python oppdater.py`. Resultatet havner
 - Score vises i prosent. Turneringer uten prosent, f.eks. IMP, viser poeng.
 - Hvis det finnes en simultan på bridge.no samme dato (`bridge.no/var/ruter/html/9901/<dato>.htm`),
   vises plasseringen til topp 3 i simultanen. Det lages også en egen boks med de beste Aust-Agder-parene i simultanen.
+- Nettklubben BK Missklikk (klubb 0208) sjekkes for siste 7 dager. Par med en spiller fra kretsen vises hvis de vant
+  (scratch eller handikap), og på 2.–3. plass hvis spillerne fra kretsen har under 200 mesterpoeng.
+  Mesterpoeng og medlemsnummer hentes fra kretsens medlemsliste på bridge.no (`kretsid=10`).
 
 ## Innstillinger
-Øverst i `oppdater.py`: `MAX_ALDER_DAGER`, `ANTALL_TOPP`, `ANTALL_KRETS_I_SIMULTAN`.
+Øverst i `oppdater.py`: `MAX_ALDER_DAGER`, `ANTALL_TOPP`, `ANTALL_KRETS_I_SIMULTAN`, `MISSKLIKK_DAGER`, `SVAK_MP`.
 Tidspunktet for nattkjøringen endres i `.github/workflows/oppdater.yml` (`cron`, i UTC).
 
 ## Hvis noe feiler
