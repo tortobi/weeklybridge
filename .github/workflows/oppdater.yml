@@ -2,7 +2,10 @@ name: Oppdater bridgeresultater
 
 on:
   schedule:
-    - cron: "0 3 * * *"     # hver natt kl. 03:00 UTC (04:00 vinter / 05:00 sommer norsk tid)
+    # Skjeve minutter: GitHub dropper ofte planlagte jobber på hel time (høy last).
+    # To kjøringer, så den andre tar over hvis den første uteblir. Tider i UTC.
+    - cron: "17 2 * * *"    # ca. 03:17 vinter / 04:17 sommer norsk tid
+    - cron: "43 5 * * *"    # ca. 06:43 vinter / 07:43 sommer norsk tid (reserve)
   workflow_dispatch:         # gir en "Run workflow"-knapp for manuell oppdatering
   push:                      # publiser med en gang når scriptet eller workflowen endres
     branches: [main]

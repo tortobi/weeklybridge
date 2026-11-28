@@ -23,7 +23,7 @@ På GitHub kjøres scriptet automatisk hver natt, og siden publiseres med GitHub
 6. Når kjøringen er grønn, ligger siden på `https://<brukernavn>.github.io/ukens-bridge/`.
    Du finner også lenken under Settings → Pages.
 
-Etter dette oppdateres siden hver natt ca. kl. 04–05, og datoen øverst viser når den sist ble oppdatert.
+Etter dette oppdateres siden hver natt (to kjøringer, ca. kl. 03 og 07 – GitHub kan forsinke planlagte jobber), og datoen øverst viser når den sist ble oppdatert.
 **Run workflow**-knappen oppdaterer siden med en gang, for eksempel når simultanresultatene er komplette.
 
 ## Kjøre lokalt
