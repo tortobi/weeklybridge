@@ -44,6 +44,7 @@ KRETS_ID = "10"                  # NBF Aust-Agder på bridge.no (mesterpoengover
 # så uka som telles slutter HCP_FORSINKELSE dager før kjøringen.
 HCP_FORSINKELSE = 2
 HCP_DAGER = 7
+UFLAKS_MIN_MP = 150              # "Ukens uflaks" (størst økning i handikap) bare for erfarne spillere
 USER_AGENT = "Mozilla/5.0 (compatible; ukens-bridgeresultater/1.0)"
 
 # Brukes hvis klubblisten ikke kan leses fra kretssiden
@@ -486,15 +487,17 @@ def hcp_endring(m: Medlem, start: dt.date, slutt: dt.date) -> HcpForbedring | No
     return None
 
 
-def ukens_hcp_forbedring(medlemmer: dict[str, Medlem], idag: dt.date) -> HcpForbedring | None:
+def ukens_hcp_endringer(medlemmer: dict[str, Medlem], idag: dt.date
+                        ) -> tuple[HcpForbedring | None, HcpForbedring | None]:
+    """(største forbedring, største økning blant spillere med minst UFLAKS_MIN_MP)."""
     slutt = idag - dt.timedelta(days=HCP_FORSINKELSE)
     start = slutt - dt.timedelta(days=HCP_DAGER - 1)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        alle = list(pool.map(lambda m: safe_stille(hcp_endring, m, start, slutt), medlemmer.values()))
-    kandidater = [x for x in alle if x and x.forbedring > 0]
-    if not kandidater:
-        return None
-    return max(kandidater, key=lambda x: (x.forbedring, -x.til))
+        alle = [x for x in pool.map(lambda m: safe_stille(hcp_endring, m, start, slutt), medlemmer.values()) if x]
+    bedre = [x for x in alle if x.forbedring > 0]
+    verre = [x for x in alle if x.forbedring < 0 and x.medlem.mp >= UFLAKS_MIN_MP]
+    return (max(bedre, key=lambda x: (x.forbedring, -x.til)) if bedre else None,
+            min(verre, key=lambda x: (x.forbedring, x.til)) if verre else None)
 
 
 def safe_stille(fn, *args):
@@ -702,7 +705,24 @@ def lag_missklikk(plasser: list[MkPlass] | None) -> str:
 
 def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list[SimRad]]],
              utelatt: list[str], naa: dt.datetime, missklikk: list[MkPlass] | None = None,
-             hcp: HcpForbedring | None = None) -> str:
+             hcp: HcpForbedring | None = None, uflaks: HcpForbedring | None = None) -> str:
+    def tall(v: float) -> str:
+        return f"{v:.1f}".replace(".", ",")
+
+    def periode(x: HcpForbedring) -> str:
+        if x.start.month == x.slutt.month:
+            return f"{x.start.day}.–{x.slutt.day}. {MANEDER[x.slutt.month - 1]}"
+        return f"{x.start.day}. {MANEDER[x.start.month - 1]}–{x.slutt.day}. {MANEDER[x.slutt.month - 1]}"
+
+    uflaks_html = ""
+    if uflaks:
+        klubb = f'<span class="uflaks-klubb">{e(uflaks.medlem.klubb)}</span>' if uflaks.medlem.klubb else ""
+        uflaks_html = f"""
+    <aside class="uflaks" aria-labelledby="uflaks-tittel">
+      <h2 id="uflaks-tittel">Ukens uflaks</h2>
+      <p class="uflaks-navn">{e(uflaks.medlem.navn)}{klubb}</p>
+      <p>Handikap fra {tall(uflaks.fra)} til {tall(uflaks.til)}, {periode(uflaks)}. Bedre kort neste uke!</p>
+    </aside>"""
     # Ukens høyeste prosent (bare turneringer med prosent kan sammenlignes)
     beste = None
     for t in turneringer:
@@ -717,13 +737,8 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
                    f'<strong>{e(penere_navn(t.topp[0].navn))}</strong>, '
                    f'<span class="rod">{e(t.topp[0].score)}</span> i {e(t.klubbnavn)} {e(dato_lang(t.dato))}.</p>')
     if hcp:
-        def tall(v: float) -> str:
-            return f"{v:.1f}".replace(".", ",")
-        periode = (f"{hcp.start.day}.–{hcp.slutt.day}. {MANEDER[hcp.slutt.month - 1]}"
-                   if hcp.start.month == hcp.slutt.month else
-                   f"{hcp.start.day}. {MANEDER[hcp.start.month - 1]}–{hcp.slutt.day}. {MANEDER[hcp.slutt.month - 1]}")
         klubb = f", {e(hcp.medlem.klubb)}" if hcp.medlem.klubb else ""
-        ingress += (f'<p class="ukens-beste">Største handikapforbedring {periode}: '
+        ingress += (f'<p class="ukens-beste">Største handikapforbedring {periode(hcp)}: '
                     f'<strong>{e(hcp.medlem.navn)}</strong>{klubb}, '
                     f'fra {tall(hcp.fra)} til <span class="rod">{tall(hcp.til)}</span>.</p>')
 
@@ -802,6 +817,18 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
   .oppdatert {{ margin: 16px 0 0; color: var(--dempet); font-size: 1.05rem; }}
   .ukens-beste {{ margin: 18px 0 0; font-size: 1.15rem; max-width: 60ch; }}
   .rod {{ color: var(--hjerte); font-weight: 700; white-space: nowrap; }}
+  .topp {{ display: grid; grid-template-columns: 1fr auto; gap: 24px 48px; align-items: start; }}
+
+  /* Ukens uflaks: dempet og vennlig, ikke uthevet */
+  .uflaks {{
+    width: 250px; margin-top: 8px; padding: 16px 18px; color: var(--dempet); font-size: .95rem;
+    border: 1px dashed var(--linje); border-radius: 10px; transform: rotate(1.2deg);
+  }}
+  .uflaks h2 {{ font: 400 1.15rem/1.2 var(--serif); color: var(--blekk); margin: 0 0 6px; }}
+  .uflaks h2::before {{ content: "♣ "; }}
+  .uflaks p {{ margin: 0; }}
+  .uflaks-navn {{ color: var(--blekk); font-weight: 700; margin-bottom: 4px !important; }}
+  .uflaks-klubb {{ display: block; font-weight: 400; color: var(--dempet); }}
 
   /* Én spilledag */
   .dag {{
@@ -886,7 +913,8 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
   @media (max-width: 759px) {{
     body {{ font-size: 16px; }}
     .side {{ padding: 0 16px 48px; }}
-    .topp {{ padding: 36px 0 28px; }}
+    .topp {{ padding: 36px 0 28px; grid-template-columns: 1fr; }}
+    .uflaks {{ width: auto; transform: none; }}
     .dag {{ grid-template-columns: 1fr; padding: 24px 0; }}
     .klubber {{ grid-template-columns: 1fr; gap: 32px; }}
     .dagnavn {{ margin-bottom: 16px; display: flex; align-items: baseline; gap: 10px; }}
@@ -900,10 +928,12 @@ def lag_html(turneringer: list[Turnering], simultaner: list[tuple[Simultan, list
 <body>
 <main class="side">
   <header class="topp">
-    <p class="farger" aria-hidden="true">♠<span class="r">♥</span><span class="r">♦</span>♣</p>
-    <h1>Ukens bridgeresultater</h1>
-    <p class="oppdatert">Aust-Agder, uke {uke}. Oppdatert {e(oppdatert_tekst(naa))}.</p>
-    {ingress}
+    <div class="topp-tekst">
+      <p class="farger" aria-hidden="true">♠<span class="r">♥</span><span class="r">♦</span>♣</p>
+      <h1>Ukens bridgeresultater</h1>
+      <p class="oppdatert">Aust-Agder, uke {uke}. Oppdatert {e(oppdatert_tekst(naa))}.</p>
+      {ingress}
+    </div>{uflaks_html}
   </header>
   {tom}{"".join(seksjoner)}
   {lag_missklikk(missklikk)}
@@ -1000,9 +1030,10 @@ def main() -> int:
         medlemmer = {}
 
     print("Henter handikaphistorikk …")
-    hcp = ukens_hcp_forbedring(medlemmer, idag) if medlemmer else None
-    if hcp:
-        print(f"  ✓ {hcp.medlem.navn}: {hcp.fra} → {hcp.til} ({hcp.turneringer} turneringer)")
+    hcp, uflaks = ukens_hcp_endringer(medlemmer, idag) if medlemmer else (None, None)
+    for tittel, x in (("Forbedring", hcp), ("Uflaks", uflaks)):
+        if x:
+            print(f"  ✓ {tittel}: {x.medlem.navn} {x.fra} → {x.til} ({x.turneringer} turneringer)")
 
     print("Henter Missklikk …")
     missklikk: list[MkPlass] | None
@@ -1020,7 +1051,7 @@ def main() -> int:
     norsk = str.maketrans({"æ": "{", "ø": "|", "å": "}", "Æ": "{", "Ø": "|", "Å": "}"})
     aktive.sort(key=lambda t: (-t.dato.toordinal(), t.klubbnavn.lower().translate(norsk)))
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(lag_html(aktive, sim_bokser, utelatt, naa, missklikk, hcp), encoding="utf-8")
+    OUTPUT.write_text(lag_html(aktive, sim_bokser, utelatt, naa, missklikk, hcp, uflaks), encoding="utf-8")
     print(f"\nSkrev {OUTPUT}")
     return 0
 

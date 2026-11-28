@@ -42,6 +42,8 @@ Dobbeltklikk `oppdater.bat`, eller kjør `python oppdater.py`. Resultatet havner
 - Største handikapforbedring i kretsen vises øverst. Handikap oppdateres ca. 40 timer etter turneringen, så
   perioden er 7 dager som slutter 2 dager før kjøringen (`HCP_FORSINKELSE`, `HCP_DAGER`). Tallene leses fra
   handikapfanen på spillerprofilene på bridge.no (ca. 235 profiler, tar et halvt minutt).
+- «Ukens uflaks» oppe til høyre viser den som har gått mest opp i handikap i samme periode,
+  bare blant spillere med minst 150 mesterpoeng (`UFLAKS_MIN_MP`).
   Mesterpoeng og medlemsnummer hentes fra kretsens medlemsliste på bridge.no (`kretsid=10`).
 
 ## Innstillinger
