@@ -37,7 +37,7 @@ OUTPUT = Path(__file__).resolve().parent / "site" / "index.html"
 MISSKLIKK_KLUBB = "0208"
 MISSKLIKK_LISTE = "https://missklikk.no/Resultater"
 MISSKLIKK_DAGER = 7              # bare turneringer fra siste uke
-SVAK_MP = 200                    # lokale spillere under dette vises også på 2.–3. plass
+SVAK_MP = 150                   # lokale spillere under dette vises også på 2.–3. plass
 KRETS_ID = "10"                  # NBF Aust-Agder på bridge.no (mesterpoengoversikt)
 USER_AGENT = "Mozilla/5.0 (compatible; ukens-bridgeresultater/1.0)"
 
@@ -601,12 +601,8 @@ def lag_simultan(sim: Simultan, rader: list[SimRad]) -> str:
     </section>"""
 
 
-def mp_tekst(mp: float) -> str:
-    return f"{mp:.0f} MP" if mp >= 10 else f"{mp:.1f} MP".replace(".", ",")
-
-
 def lag_missklikk(plasser: list[MkPlass] | None) -> str:
-    if plasser is None:          # hentingen feilet: vis ingenting
+    if not plasser:              # ingen å vise, eller hentingen feilet
         return ""
     if plasser:
         poster = []
@@ -617,9 +613,7 @@ def lag_missklikk(plasser: list[MkPlass] | None) -> str:
                 f'{"scratch" if liste == "Scratch" else "med handikap"}, '
                 f'<span class="mk-score">{e(p.score)}</span></li>'
                 for liste, p in x.plasser)
-            lokale = "; ".join(
-                e(l.navn) + (f", {e(l.klubb)}" if l.klubb else "") + (f", {mp_tekst(l.mp)}" if l.mp is not None else "")
-                for l in x.lokale)
+            lokale = "; ".join(e(l.navn) + (f", {e(l.klubb)}" if l.klubb else "") for l in x.lokale)
             detaljer = e(x.turnering) + (f", {e(x.antall)}" if x.antall else "")
             poster.append(f"""
         <li class="mk{" vinner" if vinner else ""}">
@@ -629,13 +623,9 @@ def lag_missklikk(plasser: list[MkPlass] | None) -> str:
           <p class="mk-lokal">{lokale}</p>
         </li>""")
         innhold = f'<ul class="mk-liste">{"".join(poster)}\n      </ul>'
-    else:
-        innhold = '<p class="feil">Ingen fra kretsen på pallen i Missklikk denne uka.</p>'
     return f"""
     <section class="missklikk" aria-labelledby="missklikk">
       <h2 id="missklikk">Aust-Agder i Missklikk</h2>
-      <p class="turnering">Nettklubben BK Missklikk de siste {MISSKLIKK_DAGER} dagene. Viser vinnere fra kretsen,
-      og 2. og 3. plass når spillerne fra kretsen har under {SVAK_MP} mesterpoeng.</p>
       {innhold}
       <a class="lenke" href="{MISSKLIKK_LISTE}" target="_blank" rel="noopener">Se alle resultater i Missklikk</a>
     </section>"""

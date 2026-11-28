@@ -23,7 +23,7 @@ På GitHub kjøres scriptet automatisk hver natt, og siden publiseres med GitHub
 6. Når kjøringen er grønn, ligger siden på `https://<brukernavn>.github.io/ukens-bridge/`.
    Du finner også lenken under Settings → Pages.
 
-Etter dette oppdateres siden hver natt (to kjøringer, ca. kl. 03 og 07 – GitHub kan forsinke planlagte jobber), og datoen øverst viser når den sist ble oppdatert.
+Etter dette oppdateres siden hver natt (kl. 23.17, og en reservekjøring ca. kl. 04.43 – GitHub kan forsinke planlagte jobber), og datoen øverst viser når den sist ble oppdatert.
 **Run workflow**-knappen oppdaterer siden med en gang, for eksempel når simultanresultatene er komplette.
 
 ## Kjøre lokalt
@@ -37,7 +37,8 @@ Dobbeltklikk `oppdater.bat`, eller kjør `python oppdater.py`. Resultatet havner
 - Hvis det finnes en simultan på bridge.no samme dato (`bridge.no/var/ruter/html/9901/<dato>.htm`),
   vises plasseringen til topp 3 i simultanen. Det lages også en egen boks med de beste Aust-Agder-parene i simultanen.
 - Nettklubben BK Missklikk (klubb 0208) sjekkes for siste 7 dager. Par med en spiller fra kretsen vises hvis de vant
-  (scratch eller handikap), og på 2.–3. plass hvis spillerne fra kretsen har under 200 mesterpoeng.
+  (scratch eller handikap), og på 2.–3. plass hvis spillerne fra kretsen har under 150 mesterpoeng (`SVAK_MP`).
+  Kriteriet står ikke på siden, og boksen utelates når ingen kvalifiserer.
   Mesterpoeng og medlemsnummer hentes fra kretsens medlemsliste på bridge.no (`kretsid=10`).
 
 ## Innstillinger
